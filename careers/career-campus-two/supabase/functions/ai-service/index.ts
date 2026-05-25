@@ -1628,132 +1628,130 @@ function mapPredictHqCategory(phqCategory: string): string {
 }
 
 // ===== HANDLERS: NETWORKING EVENTS =====
+// Powered entirely by Gemini with Google Search grounding — no paid external APIs needed.
 async function handleNetworkingEvents(body: any): Promise<Response> {
   try {
-    const { location, interests, country, latitude, longitude, degree, careerGoals, skills, institution } = body
-    
-    // Build location context: prefer specific location, fall back to country
-    let searchLocation = ''
-    if (location) {
-      searchLocation = normalizeLocation(location)
-    } else if (country) {
-      searchLocation = normalizeLocation(country)
-    }
-    
-    // If no location provided, use default
-    if (!searchLocation) {
-      searchLocation = 'Zambia'
-    }
+    const { location, interests, country, degree, careerGoals, skills, institution } = body
 
-    // Build a rich career context for relevance — combine all profile signals
-    const careerParts = [degree, interests, skills, careerGoals].filter((p): p is string => !!p?.trim())
-    const careerQuery = careerParts.length > 0
-      ? careerParts.join(', ')
-      : 'career development professional networking'
+    const searchLocation =
+      normalizeLocation(location || country || '') || 'Zambia'
 
-    logger.info('networking-events', 'Starting multi-source event search', { 
-      searchLocation, 
-      careerQuery,
-      hasProximity: !!(latitude && longitude) 
-    })
+    const profileLines = [
+      degree      ? `Degree/Field: ${degree}` : null,
+      institution ? `Institution: ${institution}` : null,
+      skills      ? `Skills: ${skills}` : null,
+      interests   ? `Industries of interest: ${interests}` : null,
+      careerGoals ? `Career goals: ${careerGoals}` : null,
+    ].filter(Boolean).join('\n')
 
-    // Parallel API calls — use careerQuery so results match the user's actual field
-    const [eventbriteEvents, serperEvents, tavilyEvents, predicthqEvents] = await Promise.all([
-      fetchEventbriteEvents(searchLocation, careerQuery, EVENTBRITE_API_KEY),
-      fetchSerperEvents(`${careerQuery} networking events ${searchLocation}`, SERPER_API_KEY),
-      fetchTavilyEvents(`${careerQuery} professional development events`, TAVILY_API_KEY),
-      fetchPredicthqEvents(searchLocation, careerQuery),
-    ])
+    const prompt = `Find 10-15 real, upcoming professional networking events, workshops, conferences, webinars, hackathons, and career fairs relevant to a student with this profile:
 
-    // Aggregate
-    const allEvents = [...eventbriteEvents, ...serperEvents, ...tavilyEvents, ...predicthqEvents]
-    
-    // Deduplicate by name similarity
-    const uniqueEvents = Array.from(
-      new Map(
-        allEvents.map((e: any) => [
-          e.eventName.toLowerCase().replace(/\s+/g, ''),
-          e,
-        ])
-      ).values()
-    )
-
-    // Sort by relevance, and optionally by proximity if coordinates available
-    uniqueEvents.sort((a: any, b: any) => {
-      let scoreA = b.relevance || 0
-      let scoreB = b.relevance || 0
-      
-      // Boost score for events closer to user location if coordinates provided
-      if (latitude && longitude && a.latitude && a.longitude) {
-        const distA = Math.sqrt(Math.pow(a.latitude - latitude, 2) + Math.pow(a.longitude - longitude, 2))
-        const distB = Math.sqrt(Math.pow(b.latitude - latitude, 2) + Math.pow(b.longitude - longitude, 2))
-        scoreA -= distA * 0.01  // Proximity boost
-        scoreB -= distB * 0.01
-      }
-      
-      return scoreA - scoreB
-    })
-
-    let topEvents = uniqueEvents.slice(0, 15)
-
-    // If few events, use Gemini grounding
-    if (topEvents.length < 5) {
-      logger.info('networking-events', 'Few events, using Gemini grounding')
-
-      const profileDesc = [
-        degree         ? `Degree: ${degree}` : null,
-        institution    ? `Institution: ${institution}` : null,
-        skills         ? `Skills: ${skills}` : null,
-        interests      ? `Industries of interest: ${interests}` : null,
-        careerGoals    ? `Career goals: ${careerGoals}` : null,
-      ].filter(Boolean).join('\n')
-
-      const geminiPrompt = `You are a career networking advisor helping a student find real professional events.
-
-${profileDesc || `Field: ${careerQuery}`}
+${profileLines || 'Field: general career development'}
 Location: ${searchLocation}
 
-Suggest 8-12 real, upcoming professional networking events, workshops, conferences, hackathons, or webinars that are directly relevant to this student's career field. Prioritise events in or near ${searchLocation}, but include online/global events where relevant.
+Include both events in or near ${searchLocation} AND relevant online/global events.
 
-For each event provide: name, type (conference/workshop/webinar/hackathon/etc), date or date range, location or "Online", organiser, a 1-sentence description of why it is relevant to this student, and a URL if possible.`
+Return ONLY a valid JSON array — no markdown, no code fences, no explanation. Each object must have exactly these fields:
+{
+  "id": "<slug from title>",
+  "title": "<event name>",
+  "eventType": "<one of: career-expo | conference | workshop | meetup | seminar | hackathon | webinar | panel | training | mentorship | other>",
+  "organizer": "<organising body>",
+  "dateLabel": "<e.g. 15 June 2026 or June 2026 or TBC>",
+  "dateIso": "<YYYY-MM-DD or null>",
+  "location": "<city, country or Online>",
+  "description": "<1-2 sentences: what it is and why relevant to this student>",
+  "url": "<URL or null>",
+  "source": "<website or publication where you found this>",
+  "tags": ["<tag1>", "<tag2>"],
+  "isOnline": <true|false>
+}`
 
-      try {
-        const geminiResult = await callGeminiWithFallback(
-          'You are a career networking advisor. Suggest real, valuable opportunities that are directly relevant to the student\'s degree and career goals.',
-          geminiPrompt
-        )
+    if (!GEMINI_API_KEY) {
+      throw new ValidationError('Missing GEMINI_API_KEY secret')
+    }
 
-        const geminiEvent = {
-          id: 'gemini-suggestions',
-          eventName: 'Gemini AI Suggestions',
-          eventType: 'other',
-          location: searchLocation,
-          isOnline: false,
-          description: geminiResult.reply.slice(0, 300),
-          relevance: 0.6,
-          source: 'gemini',
+    logger.info('networking-events', 'Fetching events via Gemini Search grounding', { searchLocation, profileLines })
+
+    let events: any[] = []
+
+    // ── Attempt 1: Gemini with Google Search grounding (real-time results) ──
+    try {
+      const model = MODELS.generation.primary
+      const url = `${API_ENDPOINTS.gemini}/${model}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`
+      const controller = new AbortController()
+      const timeoutId = setTimeout(() => controller.abort(), 55000)
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          tools: [{ googleSearch: {} }],
+          generationConfig: { temperature: 0.2, maxOutputTokens: 4096 },
+        }),
+        signal: controller.signal,
+      })
+      clearTimeout(timeoutId)
+
+      if (res.ok) {
+        const raw = await res.text()
+        const data = extractJSON<any>(raw)
+        const replyText: string = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? ''
+        const match = replyText.match(/\[[\s\S]*\]/)
+        if (match) {
+          try {
+            const parsed = JSON.parse(match[0])
+            if (Array.isArray(parsed)) events = parsed
+          } catch { /* fall through to attempt 2 */ }
         }
+      } else {
+        logger.warn('networking-events', `Gemini Search grounding returned ${res.status}`)
+      }
+    } catch (err: any) {
+      logger.warn('networking-events', `Gemini Search grounding failed: ${err.message}`)
+    }
 
-        topEvents.push(geminiEvent)
+    // ── Attempt 2: Plain Gemini (training-data knowledge) ──
+    if (events.length === 0) {
+      logger.info('networking-events', 'Falling back to plain Gemini generation')
+      try {
+        const result = await callGeminiWithFallback(
+          'You are a career networking advisor. Return ONLY a valid JSON array — no markdown, no code fences.',
+          prompt
+        )
+        const match = result.reply.match(/\[[\s\S]*\]/)
+        if (match) {
+          const parsed = JSON.parse(match[0])
+          if (Array.isArray(parsed)) events = parsed
+        }
       } catch (err: any) {
-        logger.warn('networking-events', `Gemini fallback failed: ${err.message}`)
+        logger.warn('networking-events', `Plain Gemini fallback failed: ${err.message}`)
       }
     }
 
-    const sources = Array.from(new Set(topEvents.map((e: any) => e.source)))
+    // ── Normalise field names (Gemini sometimes varies casing/names) ──
+    const normalised = events
+      .map((e: any, i: number) => ({
+        id:          (e.id || `event-${i}-${Date.now()}`).replace(/\s+/g, '-').toLowerCase(),
+        title:       e.title || e.eventName || e.name || '',
+        eventType:   e.eventType || e.event_type || 'other',
+        organizer:   e.organizer || e.organiser || e.organization || 'TBC',
+        dateLabel:   e.dateLabel || e.date_label || e.date || 'TBC',
+        dateIso:     e.dateIso   || e.date_iso   || e.date || null,
+        location:    e.location  || searchLocation,
+        description: e.description || '',
+        url:         e.url || e.website || null,
+        source:      e.source || 'gemini',
+        tags:        Array.isArray(e.tags) ? e.tags.slice(0, 4) : [],
+        isOnline:    e.isOnline ?? e.is_online ?? false,
+      }))
+      .filter((e: any) => !!e.title)
 
-    const response = {
-      events: topEvents,
-      totalFound: allEvents.length,
-      sources,
-    }
+    logger.info('networking-events', 'Events ready', { total: normalised.length })
 
-    logger.info('networking-events', 'Events compiled', {
-      total: response.events.length,
-      sources: response.sources,
-    })
-
-    return json(response, 200)
+    // Return array directly — mobile app expects Array.isArray(data) === true
+    return json(normalised, 200)
   } catch (error: any) {
     logger.error('networking-events', `Error: ${error.message}`)
     return json({ error: error?.message || 'Failed to find events' }, 500)
