@@ -41,6 +41,7 @@ interface NetworkingEvent {
   source?: string;
   tags?: string[];
   isOnline?: boolean;
+  _discoveredAt?: number;
 }
 
 // All possible networking opportunity types the AI can return.
@@ -130,8 +131,15 @@ const TYPE_META: Record<string, { color: string; bg: string; border: string; lab
 };
 
 const LAST_EVENTS_FETCH_KEY = 'cc_last_events_fetch';
-const EVENTS_CACHE_TTL = 3 * 60 * 60 * 1000; // 3 hours
+const EVENTS_CACHE_TTL = 3 * 60 * 60 * 1000;       // re-fetch every 3 hours
+const EVENT_MAX_AGE    = 7 * 24 * 60 * 60 * 1000;  // keep events for 7 days
 const ALL_EVENTS_KEY = 'cc_all_events';
+
+/** Drop events that were discovered more than 7 days ago. */
+function pruneOldEvents(events: NetworkingEvent[]): NetworkingEvent[] {
+  const cutoff = Date.now() - EVENT_MAX_AGE;
+  return events.filter(e => (e._discoveredAt ?? Date.now()) > cutoff);
+}
 
 function isPastEvent(event: NetworkingEvent): boolean {
   if (!event.dateIso) return false;
@@ -213,29 +221,44 @@ export default function NetworkScreen() {
     else setIsLoading(true);
     setFetchError(null);
     try {
-      // Try to get user's current location and country
       const locationData = await getLocation();
       
       const data = await aiService.networkingEvents({
-          country: locationData.country || profile?.city || 'Zambia',
-          latitude: locationData.latitude,
-          longitude: locationData.longitude,
-          interests: profile?.preferredIndustries || '',
-        });
-      const events: NetworkingEvent[] = Array.isArray(data) ? (data as NetworkingEvent[]) : [];
-      // Merge with persisted events — never delete previously discovered ones
+        country:     locationData.country || profile?.city || 'Zambia',
+        latitude:    locationData.latitude,
+        longitude:   locationData.longitude,
+        interests:   profile?.preferredIndustries || '',
+        degree:      profile?.currentDegree       || '',
+        skills:      profile?.skills              || '',
+        careerGoals: profile?.careerGoals         || '',
+        institution: profile?.institution         || '',
+      });
+
+      const now = Date.now();
+      const freshEvents: NetworkingEvent[] = Array.isArray(data)
+        ? (data as NetworkingEvent[]).map(e => ({ ...e, _discoveredAt: e._discoveredAt ?? now }))
+        : [];
+
+      // Load stored events, stamp any that are missing a timestamp, then prune > 7 days
       const storedRaw = await AsyncStorage.getItem(ALL_EVENTS_KEY).catch(() => null);
-      const stored: NetworkingEvent[] = storedRaw ? JSON.parse(storedRaw) : [];
+      const stored: NetworkingEvent[] = storedRaw
+        ? (JSON.parse(storedRaw) as NetworkingEvent[]).map(e => ({ ...e, _discoveredAt: e._discoveredAt ?? now }))
+        : [];
+
+      // Merge — new events overwrite stale copies; never drop events within 7 days
       const idMap = new Map(stored.map(e => [e.id, e]));
-      events.forEach(e => idMap.set(e.id, e));
-      const merged = Array.from(idMap.values());
+      freshEvents.forEach(e => idMap.set(e.id, e));
+      const merged = pruneOldEvents(Array.from(idMap.values()));
+
       setAllEvents(merged);
       AsyncStorage.setItem(ALL_EVENTS_KEY, JSON.stringify(merged)).catch(() => {});
-      AsyncStorage.setItem(LAST_EVENTS_FETCH_KEY, String(Date.now())).catch(() => {});
-      if (events.length > 0 && Platform.OS !== 'web') {
+      AsyncStorage.setItem(LAST_EVENTS_FETCH_KEY, String(now)).catch(() => {});
+
+      const newCount = freshEvents.filter(e => !stored.some(s => s.id === e.id)).length;
+      if (newCount > 0 && Platform.OS !== 'web') {
         scheduleLocalNotification({
           title: '🗓️ Networking Events Found',
-          body: `${events.length} event${events.length === 1 ? '' : 's'} near you — tap to explore.`,
+          body: `${newCount} new event${newCount === 1 ? '' : 's'} relevant to your career — tap to explore.`,
           data: { screen: 'contacts' },
         }).catch(() => {});
       }
@@ -245,7 +268,7 @@ export default function NetworkScreen() {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, [profile?.city, profile?.currentDegree, profile?.preferredIndustries, profile?.careerGoals]);
+  }, [profile?.city, profile?.currentDegree, profile?.preferredIndustries, profile?.careerGoals, profile?.skills, profile?.institution]);
 
   const didAutoFetch = useRef(false);
   useEffect(() => {
@@ -253,11 +276,19 @@ export default function NetworkScreen() {
     if (didAutoFetch.current) return;
     didAutoFetch.current = true;
     // Load persisted events immediately so the list isn't empty on first open
+    // Also prune anything older than 7 days on the way in
     AsyncStorage.getItem(ALL_EVENTS_KEY)
       .then(raw => {
         if (raw) {
           const stored = JSON.parse(raw) as NetworkingEvent[];
-          if (stored.length > 0) setAllEvents(stored);
+          const pruned = pruneOldEvents(stored);
+          if (pruned.length > 0) {
+            setAllEvents(pruned);
+            // Write back pruned list so stale entries don't linger in storage
+            if (pruned.length !== stored.length) {
+              AsyncStorage.setItem(ALL_EVENTS_KEY, JSON.stringify(pruned)).catch(() => {});
+            }
+          }
         }
       })
       .catch(() => {});

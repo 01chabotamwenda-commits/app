@@ -1630,7 +1630,7 @@ function mapPredictHqCategory(phqCategory: string): string {
 // ===== HANDLERS: NETWORKING EVENTS =====
 async function handleNetworkingEvents(body: any): Promise<Response> {
   try {
-    const { location, interests, country, latitude, longitude } = body
+    const { location, interests, country, latitude, longitude, degree, careerGoals, skills, institution } = body
     
     // Build location context: prefer specific location, fall back to country
     let searchLocation = ''
@@ -1645,18 +1645,24 @@ async function handleNetworkingEvents(body: any): Promise<Response> {
       searchLocation = 'Zambia'
     }
 
+    // Build a rich career context for relevance — combine all profile signals
+    const careerParts = [degree, interests, skills, careerGoals].filter((p): p is string => !!p?.trim())
+    const careerQuery = careerParts.length > 0
+      ? careerParts.join(', ')
+      : 'career development professional networking'
+
     logger.info('networking-events', 'Starting multi-source event search', { 
       searchLocation, 
-      interests, 
+      careerQuery,
       hasProximity: !!(latitude && longitude) 
     })
 
-    // Parallel API calls
+    // Parallel API calls — use careerQuery so results match the user's actual field
     const [eventbriteEvents, serperEvents, tavilyEvents, predicthqEvents] = await Promise.all([
-      fetchEventbriteEvents(searchLocation, interests || 'career development', EVENTBRITE_API_KEY),
-      fetchSerperEvents(interests || 'networking events', SERPER_API_KEY),
-      fetchTavilyEvents(interests || 'professional development', TAVILY_API_KEY),
-      fetchPredicthqEvents(searchLocation, interests || ''),
+      fetchEventbriteEvents(searchLocation, careerQuery, EVENTBRITE_API_KEY),
+      fetchSerperEvents(`${careerQuery} networking events ${searchLocation}`, SERPER_API_KEY),
+      fetchTavilyEvents(`${careerQuery} professional development events`, TAVILY_API_KEY),
+      fetchPredicthqEvents(searchLocation, careerQuery),
     ])
 
     // Aggregate
@@ -1694,13 +1700,26 @@ async function handleNetworkingEvents(body: any): Promise<Response> {
     if (topEvents.length < 5) {
       logger.info('networking-events', 'Few events, using Gemini grounding')
 
-      const geminiPrompt = `Suggest 5-10 professional networking events or webinars for ${interests || 'career development'} in Zambia or online.
+      const profileDesc = [
+        degree         ? `Degree: ${degree}` : null,
+        institution    ? `Institution: ${institution}` : null,
+        skills         ? `Skills: ${skills}` : null,
+        interests      ? `Industries of interest: ${interests}` : null,
+        careerGoals    ? `Career goals: ${careerGoals}` : null,
+      ].filter(Boolean).join('\n')
 
-For each: name, type, dates, location, why it matters.`
+      const geminiPrompt = `You are a career networking advisor helping a student find real professional events.
+
+${profileDesc || `Field: ${careerQuery}`}
+Location: ${searchLocation}
+
+Suggest 8-12 real, upcoming professional networking events, workshops, conferences, hackathons, or webinars that are directly relevant to this student's career field. Prioritise events in or near ${searchLocation}, but include online/global events where relevant.
+
+For each event provide: name, type (conference/workshop/webinar/hackathon/etc), date or date range, location or "Online", organiser, a 1-sentence description of why it is relevant to this student, and a URL if possible.`
 
       try {
         const geminiResult = await callGeminiWithFallback(
-          'You are a career networking advisor. Suggest real, valuable opportunities.',
+          'You are a career networking advisor. Suggest real, valuable opportunities that are directly relevant to the student\'s degree and career goals.',
           geminiPrompt
         )
 
