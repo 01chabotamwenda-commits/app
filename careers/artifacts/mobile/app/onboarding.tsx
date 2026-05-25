@@ -54,6 +54,47 @@ function cleanAiResponse(text: string): string {
     .trim();
 }
 
+// Convert the flat partialProfile object from the edge function into a
+// ProfileSnapshot with a populated profileFields array so the floating
+// panel can display it immediately.
+function buildSnapshotFromPartial(partial: Record<string, unknown>): ProfileSnapshot {
+  const FIELD_LABELS: Array<[keyof ProfileSnapshot, string]> = [
+    ['displayName',          'Full Name'],
+    ['currentDegree',        'Degree'],
+    ['institution',          'Institution'],
+    ['yearOfStudy',          'Year of Study'],
+    ['skills',               'Skills'],
+    ['city',                 'City'],
+    ['preferredIndustries',  'Preferred Industries'],
+    ['careerGoals',          'Career Goals'],
+    ['portfolioUrl',         'Portfolio / GitHub'],
+  ];
+
+  const profileFields: Array<{ label: string; value: string }> = [];
+
+  for (const [key, label] of FIELD_LABELS) {
+    const raw = partial[key];
+    if (!raw) continue;
+    const value = Array.isArray(raw) ? raw.join(', ') : String(raw).trim();
+    if (value) profileFields.push({ label, value });
+  }
+
+  return {
+    displayName:           typeof partial.displayName === 'string' ? partial.displayName : undefined,
+    currentDegree:         typeof partial.currentDegree === 'string' ? partial.currentDegree : undefined,
+    institution:           typeof partial.institution === 'string' ? partial.institution : undefined,
+    yearOfStudy:           typeof partial.yearOfStudy === 'string' ? partial.yearOfStudy : undefined,
+    skills:                typeof partial.skills === 'string' ? partial.skills : undefined,
+    city:                  typeof partial.city === 'string' ? partial.city : undefined,
+    preferredIndustries:   Array.isArray(partial.preferredIndustries)
+                             ? (partial.preferredIndustries as string[]).join(', ')
+                             : typeof partial.preferredIndustries === 'string' ? partial.preferredIndustries : undefined,
+    careerGoals:           typeof partial.careerGoals === 'string' ? partial.careerGoals : undefined,
+    portfolioUrl:          typeof partial.portfolioUrl === 'string' ? partial.portfolioUrl : undefined,
+    profileFields,
+  };
+}
+
 // ─── Voice input ──────────────────────────────────────────────────────────────
 
 function useVoiceInput(onTranscript: (text: string) => void) {
@@ -794,7 +835,7 @@ export default function OnboardingScreen() {
         ),
       };
       setMessages([firstMsg]);
-      if (data.partialProfile) setSnapshot(data.partialProfile as ProfileSnapshot);
+      if (data.partialProfile) setSnapshot(buildSnapshotFromPartial(data.partialProfile as Record<string, unknown>));
     } catch (err: any) {
       // On failure show a friendly fallback message instead of crashing
       const errMsg: string = err?.message ?? 'Connection error';
@@ -932,7 +973,7 @@ export default function OnboardingScreen() {
       AsyncStorage.setItem(CHAT_KEY, JSON.stringify(fullHistory)).catch(() => {});
 
       if (data.partialProfile)
-        setSnapshot(data.partialProfile as ProfileSnapshot);
+        setSnapshot(buildSnapshotFromPartial(data.partialProfile as Record<string, unknown>));
 
       if (data.isComplete && data.profileData) {
         setIsDone(true);
