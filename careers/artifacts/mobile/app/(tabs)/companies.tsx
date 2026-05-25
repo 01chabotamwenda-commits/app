@@ -17,10 +17,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useMutation } from '@tanstack/react-query';
-
 import { useApp } from '@/context/AppContext';
-import { SearchProgress } from '@/components/SearchProgress';
+import { StepProgress, ProgressStep } from '@/components/StepProgress';
 import { useColors } from '@/hooks/useColors';
 import { aiService } from '@/lib/aiService';
 import { buildDocumentsContext } from '@/utils/docContext';
@@ -98,42 +96,69 @@ export default function CompaniesScreen() {
   };
 
   const [searchedLocation, setSearchedLocation] = useState('');
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanSteps, setScanSteps] = useState<ProgressStep[]>([]);
 
-  const discoverMutation = useMutation({
-    mutationFn: async () => {
-      if (!profile?.currentDegree) throw new Error('no-degree');
-      const loc = locationText.trim();
-      if (!loc) throw new Error('no-location');
-      setSearchedLocation(loc);
-      return aiService.discoverCompanies({
-          locationText: loc,
-          degree: profile.currentDegree,
-          institution: profile.institution,
-          yearOfStudy: profile.yearOfStudy,
-          skills: profile.skills,
-          city: profile.city,
-          preferredIndustries: profile.preferredIndustries,
-          goals: profile.careerGoals,
-          documentsContext: buildDocumentsContext(docs),
-        }) as Promise<CompanyResult[]>;
-    },
-    onSuccess: (data) => {
+  const handleScan = async () => {
+    if (!profile?.currentDegree) {
+      Alert.alert('Degree required', 'Please add your degree in Profile before discovering organisations.');
+      return;
+    }
+    const loc = locationText.trim();
+    if (!loc) {
+      Alert.alert('Location required', 'Enter a town, province, or country to search in.');
+      locationInputRef.current?.focus();
+      return;
+    }
+
+    setIsScanning(true);
+    setResults([]);
+    setSearchedLocation(loc);
+    setScanSteps([
+      { label: 'Profile validated', status: 'done', detail: `${profile.currentDegree} · ${loc}` },
+      { label: `Searching for organisations in ${loc}`, status: 'active' },
+      { label: 'Matching to your degree and skills', status: 'pending' },
+      { label: 'Gathering contact details', status: 'pending' },
+    ]);
+
+    try {
+      const data = await aiService.discoverCompanies({
+        locationText: loc,
+        degree: profile.currentDegree,
+        institution: profile.institution,
+        yearOfStudy: profile.yearOfStudy,
+        skills: profile.skills,
+        city: profile.city,
+        preferredIndustries: profile.preferredIndustries,
+        goals: profile.careerGoals,
+        documentsContext: buildDocumentsContext(docs),
+      }) as CompanyResult[];
+
+      setScanSteps(prev => prev.map((s, i) => {
+        if (i === 1) return { ...s, status: 'done', detail: `${data.length} organisation${data.length !== 1 ? 's' : ''} found` };
+        if (i === 2) return { ...s, status: 'done', detail: `Matched to ${profile.currentDegree}${profile.skills ? ` · ${profile.skills.split(',').slice(0, 2).join(', ')}` : ''}` };
+        if (i === 3) return { ...s, status: 'done', detail: 'Contact info, website and description gathered' };
+        return s;
+      }));
+
       setResults(data);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    },
-    onError: (err: Error) => {
-      if (err.message === 'no-degree') {
-        Alert.alert('Degree required', 'Please add your degree in Profile before discovering organisations.');
-      } else if (err.message === 'no-location') {
-        Alert.alert('Location required', 'Enter a town, province, or country to search in.');
-        locationInputRef.current?.focus();
-      } else if (err.name === 'AbortError') {
+    } catch (err: any) {
+      // Mark the currently-active step as failed with a reason
+      setScanSteps(prev => prev.map(s =>
+        s.status === 'active'
+          ? { ...s, status: 'failed', detail: err.name === 'AbortError' ? 'Request timed out after 30s' : (err.message || 'Unexpected error') }
+          : s
+      ));
+      if (err.name === 'AbortError') {
         Alert.alert('Taking too long', 'The search timed out. Try again — AI searches can take up to 30 seconds.');
       } else {
-        Alert.alert('Search failed', 'Check your internet connection and try again.');
+        Alert.alert('Search failed', err.message || 'Check your internet connection and try again.');
       }
-    },
-  });
+    } finally {
+      setIsScanning(false);
+    }
+  };
 
   const handleTrack = async (company: CompanyResult) => {
     if (alreadyTracked(company.name)) return;
@@ -195,7 +220,7 @@ export default function CompaniesScreen() {
               placeholderTextColor={colors.textMuted}
               style={s.locationInput}
               returnKeyType="search"
-              onSubmitEditing={() => discoverMutation.mutate()}
+              onSubmitEditing={() => handleScan()}
               autoCorrect={false}
             />
             {locationText.length > 0 && (
@@ -218,7 +243,7 @@ export default function CompaniesScreen() {
         </View>
 
         {/* Location confirmation / progress hint */}
-        {discoverMutation.isPending ? null : locationText.trim().length > 0 ? (
+        {isScanning ? null : locationText.trim().length > 0 ? (
           <View style={s.locationHint}>
             <Feather name="info" size={11} color={colors.primary} />
             <Text style={s.locationHintText}>
@@ -231,8 +256,8 @@ export default function CompaniesScreen() {
       {/* Scan Button */}
       <Pressable
         style={({ pressed }) => [s.scanBtn, pressed && { opacity: 0.9 }]}
-        onPress={() => discoverMutation.mutate()}
-        disabled={discoverMutation.isPending}
+        onPress={handleScan}
+        disabled={isScanning}
         accessibilityRole="button"
         accessibilityLabel={results.length > 0 ? 'Scan again' : 'Start scanning for WIL placements'}
         android_ripple={{ color: 'rgba(255,255,255,0.2)' }}
@@ -242,7 +267,7 @@ export default function CompaniesScreen() {
           start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
           style={s.scanBtnGradient}
         >
-          {discoverMutation.isPending ? (
+          {isScanning ? (
             <>
               <ActivityIndicator color="#fff" size="small" />
               <Text style={s.scanBtnText}>Searching…</Text>
@@ -255,6 +280,11 @@ export default function CompaniesScreen() {
           )}
         </LinearGradient>
       </Pressable>
+
+      {/* Step-by-step progress — persists after scan so user sees final ✓/✗ states */}
+      {scanSteps.length > 0 && (
+        <StepProgress steps={scanSteps} />
+      )}
 
       {/* Results */}
       {results.length > 0 && (
@@ -369,20 +399,8 @@ export default function CompaniesScreen() {
         </>
       )}
 
-      {/* Search progress — shown while scan is running */}
-      {discoverMutation.isPending && (
-        <SearchProgress steps={[
-          `Searching organisations in ${searchedLocation || 'your area'}…`,
-          'Looking for internship & WIL placement opportunities…',
-          `Matching to ${profile?.currentDegree || 'your degree'} and skills…`,
-          'Gathering website, phone & contact details…',
-          'Ranking organisations by career fit…',
-          'Almost there — finalising results…',
-        ]} />
-      )}
-
-      {/* Empty state */}
-      {!discoverMutation.isPending && results.length === 0 && (
+      {/* Empty state — only when no scan has been run yet */}
+      {!isScanning && results.length === 0 && scanSteps.length === 0 && (
         <View style={s.emptyState}>
           <View style={s.emptyIconBg}>
             <Feather name="compass" size={32} color={colors.primary} />

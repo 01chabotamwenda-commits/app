@@ -25,7 +25,7 @@ import { useApp, Contact } from '@/context/AppContext';
 import { useColors } from '@/hooks/useColors';
 import { aiService } from '@/lib/aiService';
 import { requestNotificationPermissions, scheduleLocalNotification } from '@/utils/notifications';
-import { SearchProgress } from '@/components/SearchProgress';
+import { StepProgress, ProgressStep } from '@/components/StepProgress';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -196,6 +196,7 @@ export default function NetworkScreen() {
   const [isLoading, setIsLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [searchSteps, setSearchSteps] = useState<ProgressStep[]>([]);
   const [activeFilter, setActiveFilter] = useState<EventType>('all');
   const [sortBy, setSortBy] = useState<SortBy>('date');
   const [showSortSheet, setShowSortSheet] = useState(false);
@@ -221,9 +222,36 @@ export default function NetworkScreen() {
     if (refreshing) setIsRefreshing(true);
     else setIsLoading(true);
     setFetchError(null);
+
+    const now = Date.now();
+    setSearchSteps([
+      { label: 'Detecting your location', status: 'active' },
+      { label: 'Searching the web for events', status: 'pending' },
+      { label: 'Loading your saved events', status: 'pending' },
+      { label: 'Filtering by your career profile', status: 'pending' },
+    ]);
+
+    // ── Step 1: location ───────────────────────────────────────────────────
+    let locationData: { latitude: number; longitude: number; country?: string };
     try {
-      const locationData = await getLocation();
-      
+      locationData = await getLocation();
+      setSearchSteps(prev => prev.map((s, i) =>
+        i === 0 ? { ...s, status: 'done', detail: locationData.country ? `Located: ${locationData.country}` : 'GPS coordinates obtained' }
+        : i === 1 ? { ...s, status: 'active' }
+        : s
+      ));
+    } catch (locErr: any) {
+      locationData = { latitude: -13.1339, longitude: 27.8493, country: profile?.city || 'Zambia' };
+      setSearchSteps(prev => prev.map((s, i) =>
+        i === 0 ? { ...s, status: 'failed', detail: `${locErr.message || 'Permission denied'} — defaulting to ${locationData.country}` }
+        : i === 1 ? { ...s, status: 'active' }
+        : s
+      ));
+    }
+
+    // ── Step 2: AI search ──────────────────────────────────────────────────
+    let freshEvents: NetworkingEvent[] = [];
+    try {
       const data = await aiService.networkingEvents({
         country:     locationData.country || profile?.city || 'Zambia',
         latitude:    locationData.latitude,
@@ -234,41 +262,61 @@ export default function NetworkScreen() {
         careerGoals: profile?.careerGoals         || '',
         institution: profile?.institution         || '',
       });
-
-      const now = Date.now();
-      const freshEvents: NetworkingEvent[] = Array.isArray(data)
+      freshEvents = Array.isArray(data)
         ? (data as NetworkingEvent[]).map(e => ({ ...e, _discoveredAt: e._discoveredAt ?? now }))
         : [];
-
-      // Load stored events, stamp any that are missing a timestamp, then prune > 7 days
-      const storedRaw = await AsyncStorage.getItem(ALL_EVENTS_KEY).catch(() => null);
-      const stored: NetworkingEvent[] = storedRaw
-        ? (JSON.parse(storedRaw) as NetworkingEvent[]).map(e => ({ ...e, _discoveredAt: e._discoveredAt ?? now }))
-        : [];
-
-      // Merge — new events overwrite stale copies; never drop events within 7 days
-      const idMap = new Map(stored.map(e => [e.id, e]));
-      freshEvents.forEach(e => idMap.set(e.id, e));
-      const merged = pruneOldEvents(Array.from(idMap.values()));
-
-      setAllEvents(merged);
-      AsyncStorage.setItem(ALL_EVENTS_KEY, JSON.stringify(merged)).catch(() => {});
-      AsyncStorage.setItem(LAST_EVENTS_FETCH_KEY, String(now)).catch(() => {});
-
-      const newCount = freshEvents.filter(e => !stored.some(s => s.id === e.id)).length;
-      if (newCount > 0 && Platform.OS !== 'web') {
-        scheduleLocalNotification({
-          title: '🗓️ Networking Events Found',
-          body: `${newCount} new event${newCount === 1 ? '' : 's'} relevant to your career — tap to explore.`,
-          data: { screen: 'contacts' },
-        }).catch(() => {});
-      }
-    } catch (err: any) {
-      setFetchError(err.message || 'Could not load networking events');
-    } finally {
+      setSearchSteps(prev => prev.map((s, i) =>
+        i === 1 ? { ...s, status: 'done', detail: `${freshEvents.length} event${freshEvents.length !== 1 ? 's' : ''} found` }
+        : i === 2 ? { ...s, status: 'active' }
+        : s
+      ));
+    } catch (aiErr: any) {
+      setSearchSteps(prev => prev.map((s, i) =>
+        i === 1 ? { ...s, status: 'failed', detail: aiErr.name === 'AbortError' ? 'Request timed out after 30s' : (aiErr.message || 'AI search failed') }
+        : s
+      ));
+      setFetchError(aiErr.message || 'Could not load networking events');
       setIsLoading(false);
       setIsRefreshing(false);
+      return;
     }
+
+    // ── Step 3: load saved ─────────────────────────────────────────────────
+    const storedRaw = await AsyncStorage.getItem(ALL_EVENTS_KEY).catch(() => null);
+    const stored: NetworkingEvent[] = storedRaw
+      ? (JSON.parse(storedRaw) as NetworkingEvent[]).map(e => ({ ...e, _discoveredAt: e._discoveredAt ?? now }))
+      : [];
+    setSearchSteps(prev => prev.map((s, i) =>
+      i === 2 ? { ...s, status: 'done', detail: `${stored.length} cached event${stored.length !== 1 ? 's' : ''} loaded` }
+      : i === 3 ? { ...s, status: 'active' }
+      : s
+    ));
+
+    // ── Step 4: merge + prune ──────────────────────────────────────────────
+    const idMap = new Map(stored.map(e => [e.id, e]));
+    freshEvents.forEach(e => idMap.set(e.id, e));
+    const merged = pruneOldEvents(Array.from(idMap.values()));
+
+    setAllEvents(merged);
+    AsyncStorage.setItem(ALL_EVENTS_KEY, JSON.stringify(merged)).catch(() => {});
+    AsyncStorage.setItem(LAST_EVENTS_FETCH_KEY, String(now)).catch(() => {});
+
+    const newCount = freshEvents.filter(e => !stored.some(sv => sv.id === e.id)).length;
+    setSearchSteps(prev => prev.map((s, i) =>
+      i === 3 ? { ...s, status: 'done', detail: `${merged.length} total · ${newCount} new this session` }
+      : s
+    ));
+
+    if (newCount > 0 && Platform.OS !== 'web') {
+      scheduleLocalNotification({
+        title: '🗓️ Networking Events Found',
+        body: `${newCount} new event${newCount === 1 ? '' : 's'} relevant to your career — tap to explore.`,
+        data: { screen: 'contacts' },
+      }).catch(() => {});
+    }
+
+    setIsLoading(false);
+    setIsRefreshing(false);
   }, [profile?.city, profile?.currentDegree, profile?.preferredIndustries, profile?.careerGoals, profile?.skills, profile?.institution]);
 
   const didAutoFetch = useRef(false);
@@ -598,26 +646,18 @@ export default function NetworkScreen() {
         }
       >
         {isLoading ? (
-          <SearchProgress steps={[
-            'Detecting your location…',
-            'Asking AI to search the web for events…',
-            `Finding conferences & workshops${profile?.currentDegree ? ' in ' + profile.currentDegree : ''}…`,
-            'Scanning for webinars, hackathons & meetups…',
-            'Filtering by your career interests…',
-            'Compiling and ranking results…',
-          ]} />
+          <StepProgress steps={searchSteps} />
         ) : fetchError ? (
-          <View style={s.emptyState}>
-            <View style={[s.emptyIconBg, { backgroundColor: colors.dangerBg, borderColor: colors.dangerBorder }]}>
-              <Feather name="wifi-off" size={28} color={colors.danger} />
+          <>
+            {/* Show steps so user can see exactly which step failed */}
+            {searchSteps.length > 0 && <StepProgress steps={searchSteps} />}
+            <View style={[s.emptyState, { marginTop: 8 }]}>
+              <Pressable style={s.retryBtn} onPress={() => fetchEvents()} accessibilityRole="button">
+                <Feather name="refresh-cw" size={14} color="#fff" />
+                <Text style={s.retryBtnText}>Try again</Text>
+              </Pressable>
             </View>
-            <Text style={s.emptyTitle}>Could not load events</Text>
-            <Text style={s.emptySubtitle}>{fetchError}</Text>
-            <Pressable style={s.retryBtn} onPress={() => fetchEvents()} accessibilityRole="button">
-              <Feather name="refresh-cw" size={14} color="#fff" />
-              <Text style={s.retryBtnText}>Try again</Text>
-            </Pressable>
-          </View>
+          </>
         ) : displayedEvents.length === 0 ? (
           <View style={s.emptyState}>
             <View style={s.emptyIconBg}>
