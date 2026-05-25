@@ -20,6 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMutation } from '@tanstack/react-query';
 
 import { useApp } from '@/context/AppContext';
+import { SearchProgress } from '@/components/SearchProgress';
 import { useColors } from '@/hooks/useColors';
 import { aiService } from '@/lib/aiService';
 import { buildDocumentsContext } from '@/utils/docContext';
@@ -217,14 +218,7 @@ export default function CompaniesScreen() {
         </View>
 
         {/* Location confirmation / progress hint */}
-        {discoverMutation.isPending ? (
-          <View style={s.locationHint}>
-            <ActivityIndicator size="small" color={colors.primary} style={{ transform: [{ scale: 0.65 }] }} />
-            <Text style={s.locationHintText}>
-              Searching in <Text style={{ color: colors.text, fontFamily: 'Inter_600SemiBold' }}>{searchedLocation}</Text> — AI search takes 15–30 s…
-            </Text>
-          </View>
-        ) : locationText.trim().length > 0 ? (
+        {discoverMutation.isPending ? null : locationText.trim().length > 0 ? (
           <View style={s.locationHint}>
             <Feather name="info" size={11} color={colors.primary} />
             <Text style={s.locationHintText}>
@@ -373,6 +367,18 @@ export default function CompaniesScreen() {
             );
           })}
         </>
+      )}
+
+      {/* Search progress — shown while scan is running */}
+      {discoverMutation.isPending && (
+        <SearchProgress steps={[
+          `Searching organisations in ${searchedLocation || 'your area'}…`,
+          'Looking for internship & WIL placement opportunities…',
+          `Matching to ${profile?.currentDegree || 'your degree'} and skills…`,
+          'Gathering website, phone & contact details…',
+          'Ranking organisations by career fit…',
+          'Almost there — finalising results…',
+        ]} />
       )}
 
       {/* Empty state */}

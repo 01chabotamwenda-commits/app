@@ -25,6 +25,7 @@ import { useApp, Contact } from '@/context/AppContext';
 import { useColors } from '@/hooks/useColors';
 import { aiService } from '@/lib/aiService';
 import { requestNotificationPermissions, scheduleLocalNotification } from '@/utils/notifications';
+import { SearchProgress } from '@/components/SearchProgress';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -597,16 +598,14 @@ export default function NetworkScreen() {
         }
       >
         {isLoading ? (
-          // Skeleton cards
-          Array.from({ length: 4 }).map((_, i) => (
-            <View key={i} style={[s.eventCard, s.skeletonCard]}>
-              <View style={[s.skeletonLine, { width: 80, height: 22, marginBottom: 14 }]} />
-              <View style={[s.skeletonLine, { width: '80%', height: 20, marginBottom: 8 }]} />
-              <View style={[s.skeletonLine, { width: '55%', height: 14, marginBottom: 16 }]} />
-              <View style={[s.skeletonLine, { width: '70%', height: 13, marginBottom: 6 }]} />
-              <View style={[s.skeletonLine, { width: '60%', height: 13 }]} />
-            </View>
-          ))
+          <SearchProgress steps={[
+            'Detecting your location…',
+            'Asking AI to search the web for events…',
+            `Finding conferences & workshops${profile?.currentDegree ? ' in ' + profile.currentDegree : ''}…`,
+            'Scanning for webinars, hackathons & meetups…',
+            'Filtering by your career interests…',
+            'Compiling and ranking results…',
+          ]} />
         ) : fetchError ? (
           <View style={s.emptyState}>
             <View style={[s.emptyIconBg, { backgroundColor: colors.dangerBg, borderColor: colors.dangerBorder }]}>
@@ -936,9 +935,6 @@ const styles = (colors: ReturnType<typeof useColors>) => StyleSheet.create({
   openBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 14, paddingVertical: 7, borderRadius: 10, backgroundColor: colors.primary },
   openBtnText: { fontSize: 12, fontFamily: 'Inter_600SemiBold', color: '#fff' },
 
-  // Skeleton
-  skeletonCard: { opacity: 0.5 },
-  skeletonLine: { backgroundColor: colors.muted, borderRadius: 6 },
 
   // Empty / error
   emptyState: { alignItems: 'center', paddingTop: 60, gap: 12 },
